@@ -2472,7 +2472,7 @@ function renderAgendaList(t, days, filtered) {
           ? `<section class="day"><h3>${esc(dayLabel(day))}</h3>${items
               .map(
                 (e) =>
-                  `<div class="event event-${esc(e.kind.toLowerCase())} ${e.status === "Cancelled" ? "cancelled" : ""}"><time>${esc(e.shownTime || e.start)}${e.projection || isMoment(e) ? "" : `<br>${esc(e.end)}`}</time><div><div class="event-tags"><span class="kind">${esc(e.kind)}</span>${isMoment(e) || e.status === "Confirmed" ? "" : `<span class="event-status ${esc(e.status.toLowerCase())}">${esc(e.status)}</span>`}${overlapTag(e, t.events)}</div>${e.kind === "Flight" ? flightSummary(e._source || e) : `<button class="event-title-link" data-event="${e.id}">${esc(e.title)}</button>`}${e.kind === "Flight" ? "" : travelRoute(e) ? `<small>${esc(travelRoute(e))}</small>` : ""}${e.confirmation_number ? `<small class="event-notes">Confirmation: ${copyNumber(e.confirmation_number)}</small>` : ""}${listNotes(e) ? `<small class="event-notes">${esc(listNotes(e))}</small>` : ""}${(
+                  `<div class="event event-${esc(e.kind.toLowerCase())} ${e.status === "Cancelled" ? "cancelled" : ""}"><time>${esc(e.shownTime || e.start)}${e.projection || isMoment(e) ? "" : `<br>${esc(e.end)}`}</time><div><div class="event-tags"><span class="kind">${esc(e.kind)}</span>${isMoment(e) || e.status === "Confirmed" ? "" : `<span class="event-status ${esc(e.status.toLowerCase())}">${esc(e.status)}</span>`}${overlapTag(e, t.events)}</div>${e.kind === "Flight" ? flightSummary(e._source || e) : `<button class="event-title-link" data-event="${e.id}">${esc(e.title)}</button>`}${e.kind === "Flight" ? "" : travelRoute(e) ? `<small>${esc(travelRoute(e))}</small>` : ""}${e.confirmation_number ? `<small class="event-notes">Confirmation: ${copyNumber(e.confirmation_number)}</small>` : ""}${e.notes ? `<small class="event-notes">${esc(e.notes)}</small>` : ""}${(
                     t.documents || []
                   )
                     .filter(
@@ -2735,16 +2735,6 @@ function flightEndpoint(e, arrival = false) {
 function flightSummary(e) {
   const complete = e.flight_number && e.departure_airport && e.arrival_airport;
   return `${complete ? "" : `<button class="event-title-link" data-event="${e.id}">${esc(e.title)}</button>`}<div class="agenda-flight-preview flight-card">${flightRoute(e, complete)}</div><small class="flight-human agenda-flight-print">${complete ? `<strong>${esc(e.title)}</strong><br>` : ""}${esc(legDetails(e))}</small>`;
-}
-// Notes shown on the agenda list. A flight shows only its seats; the rest of its
-// notes are in the details.
-function listNotes(e) {
-  if (e.kind !== "Flight") return e.notes || "";
-  return (
-    (e.notes || "").match(
-      /\bseats?\b:?\s*\d{1,3}[A-Z]\b(\s*(,|&|\/|and)\s*\d{1,3}[A-Z]\b)*/gi,
-    ) || []
-  ).join(", ");
 }
 function flightRoute(e, opens = false) {
   return `<div class="flight-route">${flightEndpoint(e)}<div class="flight-center">${opens ? `<button type="button" class="flight-open" data-event="${e.id}" aria-label="${esc(e.title)}, open details">${esc(e.flight_number)}</button>` : `<b>${esc(e.flight_number || e.kind)}</b>`}<div class="route-line"><span>✈</span></div>${e.carrier ? `<small>${esc(e.carrier)}</small>` : ""}<small class="flight-duration">${esc(durationLabel(e) || "Duration unavailable")}</small></div>${flightEndpoint(e, true)}</div>`;
