@@ -395,6 +395,13 @@ textarea {
 .event .tentative {
   color: var(--warning);
 }
+.event .event-status.cancelled {
+  color: #ff5252;
+  font-weight: 700;
+}
+body.light .event .event-status.cancelled {
+  color: #c81e1e;
+}
 .event .event-tags .conflict {
   font-size: inherit;
   padding: 1px 6px;
@@ -2456,6 +2463,38 @@ body.light .event-status-toggle.cancelled {
   }
   .event .agenda-flight-preview .flight-center b {
     display: block;
+  }
+  /* The flight number is the button; its click area covers the whole route. */
+  .event .agenda-flight-preview .flight-route {
+    position: relative;
+  }
+  .event .flight-open {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    text-align: center;
+  }
+  .event .flight-open::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+  }
+  .event .flight-open:hover {
+    color: var(--accent);
+  }
+  .event .flight-open:focus-visible {
+    outline: none;
+  }
+  .event .flight-open:focus-visible::after {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .event .agenda-flight-preview .flight-endpoint small {
     color: var(--muted);
