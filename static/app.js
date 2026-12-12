@@ -129,7 +129,7 @@ async function undoLast() {
     button.disabled = false;
   }
 }
-async function api(path, body) {
+async function api(path, body, signal) {
   const r = await fetch(
     path,
     body
@@ -137,11 +137,16 @@ async function api(path, body) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
+          signal,
         }
-      : {},
+      : { signal },
   );
   const data = await r.json();
-  if (!r.ok) throw Error(data.error || "Request failed");
+  if (!r.ok)
+    throw Object.assign(Error(data.error || "Request failed"), {
+      status: r.status,
+      data,
+    });
   return data;
 }
 function nav(page) {
@@ -957,10 +962,39 @@ function hotelModal(stay = {}) {
 let dashboardFilter = "Active";
 let demoSession = null,
   demoScope = "mine";
-async function selectDemoUser(email) {
+async function selectDemoUser(email, discardNotes = false) {
+  // Choosing another account signs the current person out.
+  const user = demoSession?.user,
+    leaving = user && (user.acting_by?.email || user.email);
+  await finishNotes();
+  if (
+    leaving &&
+    leaving !== email &&
+    notesDrafts(leaving).length &&
+    !discardNotes
+  )
+    return confirmDiscardNotes(email);
   await api("/api/demo-session", { email });
+  closeAccount();
+  if (leaving && leaving !== email)
+    notesDrafts(leaving).forEach((key) => localStorage.removeItem(key));
   demoScope = "mine";
   await dashboard("trips");
+}
+function confirmDiscardNotes(email) {
+  modal(
+    "Unsaved trip notes",
+    `<p>Some trip notes you typed haven't been saved yet. Changing profile deletes them from this browser.</p><div class="view-actions"><button type="button" id="notes-stay" class="primary">Go back</button><button type="button" id="notes-discard" class="danger">Delete them and change profile</button></div>`,
+    async () => {},
+  );
+  $('#form button[type="submit"]').hidden = true;
+  $("#notes-stay").onclick = () => dialog.close();
+  $("#notes-discard").onclick = () => {
+    dialog.close();
+    selectDemoUser(email, true).catch(
+      (e) => ($("#notice").textContent = e.message),
+    );
+  };
 }
 // Per-browser display-name preferences.
 function loadPreviewPreferences(key, valid) {
@@ -1042,7 +1076,9 @@ function accountSettingsPreview() {
   };
   const actAs = async (email) => {
     try {
+      await finishNotes();
       await api("/api/account/act-as", { email });
+      closeAccount();
       dialog.close();
       await dashboard();
     } catch (err) {
@@ -1336,25 +1372,50 @@ function tripAssistant(t) {
     assistantHistory = { trip: t.id, turns: [] };
   modal(
     "Trip assistant",
-    `<p class="muted">Ask about this trip, or ask for help preparing (\"Help me prepare for my meeting with the mayor\"). Your local model uses this trip's agenda, hotels, travelers and documents, including files attached to agenda items.</p><div id="assistant-log" aria-live="polite"></div>${field("question", "Your question")}<div class="view-actions"><button type="button" id="assistant-ask" class="primary">Ask</button><button type="button" id="assistant-clear">New conversation</button></div>`,
+    `<p class="muted">Ask about this trip, or ask for help preparing (\"Help me prepare for my meeting with the mayor\"). Your local model uses this trip's agenda, hotels, travelers, notes and documents, including files attached to agenda items.</p><div id="assistant-log" aria-live="polite"></div>${field("question", "Your question")}<div class="view-actions"><button type="button" id="assistant-ask" class="primary">Ask</button><button type="button" id="assistant-clear">New conversation</button></div>`,
     async () => {},
   );
   $('#form button[type="submit"]').hidden = true;
   const log = $("#assistant-log"),
     input = $("#form").elements.question,
     ask = $("#assistant-ask");
+  const sourceName = (src) =>
+    src.kind === "notes"
+      ? src.title
+      : `${src.kind === "document" ? "Document" : src.kind === "stay" ? "Hotel" : "Agenda"}: ${src.title}`;
   const sourceButton = (src) =>
-    `<button type="button" class="source-link" data-kind="${esc(src.kind)}" data-id="${src.id}">${esc(src.kind === "document" ? "Document" : src.kind === "stay" ? "Hotel" : "Agenda")}: ${esc(src.title)}</button>`;
+    `<button type="button" class="source-link" data-kind="${esc(src.kind)}" data-id="${src.id}">${esc(sourceName(src))}</button>`;
+  const canAddNotes = t.can_edit !== false && t.notes;
   const render = () => {
     log.innerHTML = assistantHistory.turns
       .map(
-        (turn) =>
-          `<div class="assistant-turn"><p class="assistant-question">${esc(turn.question)}</p>${turn.pending ? '<p class="muted">Thinking… local models can take a little while.</p>' : turn.error ? `<p class="error">${esc(turn.error)}</p>` : `<p class="assistant-answer">${richText(turn.answer)}</p>${turn.sources.length ? `<div class="assistant-sources">${turn.sources.map(sourceButton).join("")}</div>` : ""}<small class="muted">${esc(turn.model)}</small>`}</div>`,
+        (turn, i) =>
+          `<div class="assistant-turn"><p class="assistant-question">${esc(turn.question)}</p>${turn.pending ? '<p class="muted">Thinking… local models can take a little while.</p>' : turn.error ? `<p class="error">${esc(turn.error)}</p>` : `<p class="assistant-answer">${richText(turn.answer)}</p>${turn.sources.length ? `<div class="assistant-sources">${turn.sources.map(sourceButton).join("")}</div>` : ""}<div class="assistant-foot"><small class="muted">${esc(turn.model)}</small>${canAddNotes ? `<button type="button" class="notes-add" data-turn="${i}" ${turn.noted ? "disabled" : ""}>${esc(turn.noted || "Add to trip notes")}</button>` : ""}</div>`}</div>`,
       )
       .join("");
+    log.querySelectorAll(".notes-add").forEach((b) => {
+      b.onclick = async () => {
+        const turn = assistantHistory.turns[Number(b.dataset.turn)];
+        b.disabled = true;
+        b.textContent = "Adding…";
+        try {
+          const saved = await notesFor(t).append(
+            `[AI-generated answer from the trip assistant]\nQuestion: ${turn.question}\nAnswer: ${turn.answer.replace(/\*\*(.+?)\*\*/g, "$1")}\nSources: ${turn.sources.map(sourceName).join("; ") || "none named"}\n[End of AI-generated answer]\n`,
+          );
+          turn.noted = saved
+            ? "Added to trip notes"
+            : "Added, but not saved yet. See Trip notes.";
+          b.textContent = turn.noted;
+        } catch (err) {
+          b.disabled = false;
+          b.textContent = err.message;
+        }
+      };
+    });
     log.querySelectorAll(".source-link").forEach((b) => {
       const id = Number(b.dataset.id);
       b.onclick = () => {
+        if (b.dataset.kind === "notes") return goToNotes();
         if (b.dataset.kind === "document") return openOriginalDocument(id);
         const e =
           b.dataset.kind === "stay"
@@ -3376,7 +3437,8 @@ function watchProcessing(t) {
       const before = (t.documents || []).map((d) => d.id + d.status).join();
       const after = (fresh.documents || []).map((d) => d.id + d.status).join();
       if (!active || active.id !== t.id) return;
-      if (before === after || dialog.open) return watchProcessing(t);
+      if (before === after || dialog.open || shownNotes?.composing)
+        return watchProcessing(t);
       await trip(t.id);
     } catch {
       watchProcessing(t);
@@ -3391,7 +3453,9 @@ async function trip(id, requestedMode = null) {
     agendaView = "list";
     calendarOffset = 0;
   }
+  const epoch = notesEpoch(id);
   active = await api(`/api/trips/${id}`);
+  active.notesEpoch = epoch;
   if (active.deleted_at) {
     dashboardFilter = "Deleted trips";
     return dashboard("trips");
@@ -3400,6 +3464,549 @@ async function trip(id, requestedMode = null) {
   nav("trips");
   renderTrip();
 }
+// ---- Trip notes ------------------------------------------------------------
+// One shared text box per trip. A save names the revision it started from; if
+// someone else saved meanwhile, the server refuses it and sends their version.
+// Nothing typed may be lost, so unsaved text is also kept in this browser.
+const NOTES_LIMIT = 100000,
+  NOTES_DRAFT = "hoku-notes-draft|";
+// trip-notes merge: start (plain functions; tests/test_notes_merge.py runs them)
+const lastLine = (text) => text.slice(text.lastIndexOf("\n") + 1);
+// What was added at the end of `base` to make `text`, or null if it also
+// changed in other ways.
+const appended = (base, text) =>
+  text.startsWith(base) ? text.slice(base.length) : null;
+// Combine my text with another version, both starting from `base`. Returns the
+// combined text, or null when only a person can decide.
+function combineNotes(base, mine, theirs) {
+  if (mine === theirs || theirs === base) return mine;
+  if (mine === base) return theirs;
+  const added = appended(base, theirs);
+  if (added === null) return null;
+  // I already have what they added, and more (the same draft in two tabs).
+  if (
+    added.length > 3 &&
+    appended(base, mine) !== null &&
+    mine.startsWith(theirs)
+  )
+    return mine;
+  const separate =
+    mine &&
+    !mine.endsWith("\n") &&
+    !added.startsWith("\n") &&
+    lastLine(mine) !== lastLine(base);
+  return mine + (separate ? "\n" : "") + added;
+}
+// Every line of both versions, with the lines they share only once.
+function keepBothNotes(mine, theirs) {
+  const a = mine.split("\n"),
+    b = theirs.split("\n");
+  const head = [],
+    tail = [];
+  while (a.length && b.length && a[0] === b[0]) {
+    head.push(a.shift());
+    b.shift();
+  }
+  while (a.length && b.length && a.at(-1) === b.at(-1)) {
+    tail.unshift(a.pop());
+    b.pop();
+  }
+  let middle;
+  if (a.length * b.length > 1e6) middle = [...b, ...a];
+  else {
+    // Longest run of shared lines, from the end backwards.
+    const width = b.length + 1,
+      best = new Uint32Array((a.length + 1) * width);
+    for (let i = a.length - 1; i >= 0; i--)
+      for (let j = b.length - 1; j >= 0; j--)
+        best[i * width + j] =
+          a[i] === b[j]
+            ? best[(i + 1) * width + j + 1] + 1
+            : Math.max(best[(i + 1) * width + j], best[i * width + j + 1]);
+    middle = [];
+    let i = 0,
+      j = 0;
+    while (i < a.length && j < b.length)
+      if (a[i] === b[j]) {
+        middle.push(a[i++]);
+        j++;
+      } else if (best[(i + 1) * width + j] > best[i * width + j + 1])
+        middle.push(a[i++]);
+      else middle.push(b[j++]);
+    middle.push(...b.slice(j), ...a.slice(i));
+  }
+  return [...head, ...middle, ...tail].join("\n");
+}
+// Where a cursor at `at` in `before` belongs once the text becomes `after`.
+function movedCursor(before, after, at) {
+  const most = Math.min(before.length, after.length);
+  let start = 0,
+    end = 0;
+  while (start < most && before[start] === after[start]) start++;
+  if (at <= start) return at;
+  while (
+    end < most - start &&
+    before[before.length - 1 - end] === after[after.length - 1 - end]
+  )
+    end++;
+  return at >= before.length - end ? at + after.length - before.length : start;
+}
+// trip-notes merge: end
+
+const notesPerson = () => {
+  const u = demoSession?.user;
+  return u ? `${u.acting_by?.email || u.email}>${u.email}` : "";
+};
+const openNotes = new Map();
+let shownNotes = null;
+
+class TripNotes {
+  constructor(tid, person, server, canEdit) {
+    Object.assign(this, {
+      tid,
+      person,
+      // The version my text started from.
+      base: server.text,
+      revision: server.revision,
+      text: server.text,
+      // Texts sent without hearing back; any of them may have been saved.
+      unsure: [],
+      // The other version, while waiting for a choice.
+      conflict: null,
+      // Why saving stopped (no access any more, for example).
+      stopped: "",
+      // Counts saves starting and ending, to spot replies that are out of date.
+      epoch: 0,
+      saving: null,
+      timer: null,
+      draftTimer: null,
+      failures: 0,
+      status: "",
+      composing: false,
+      later: null,
+    });
+    const draft = this.readDraft();
+    if (draft && draft.text !== server.text) {
+      Object.assign(this, draft);
+      if (server.revision !== draft.revision || server.text !== draft.base)
+        this.reconcile(server);
+    } else if (draft) this.removeDraft();
+    this.build(canEdit);
+    if (this.dirty) this.schedule(0);
+  }
+  get dirty() {
+    return this.text !== this.base;
+  }
+  get draftKey() {
+    return `${NOTES_DRAFT}${this.person}|${this.tid}`;
+  }
+  readDraft() {
+    try {
+      const d = JSON.parse(localStorage.getItem(this.draftKey));
+      if (
+        typeof d?.text === "string" &&
+        typeof d.base === "string" &&
+        Number.isInteger(d.revision)
+      )
+        return {
+          text: d.text,
+          base: d.base,
+          revision: d.revision,
+          unsure: Array.isArray(d.unsure) ? d.unsure : [],
+        };
+    } catch {}
+    return null;
+  }
+  writeDraft() {
+    clearTimeout(this.draftTimer);
+    if (openNotes.get(`${this.person}|${this.tid}`) !== this) return;
+    if (!this.dirty) return this.removeDraft();
+    const { text, base, revision, unsure } = this;
+    try {
+      localStorage.setItem(
+        this.draftKey,
+        JSON.stringify({ text, base, revision, unsure }),
+      );
+    } catch {}
+  }
+  removeDraft() {
+    try {
+      localStorage.removeItem(this.draftKey);
+    } catch {}
+  }
+  // The panel is built once and moved into each redrawn page, so typing,
+  // cursor and undo history carry over.
+  build(canEdit) {
+    this.canEdit = canEdit;
+    this.panel = document.createElement("div");
+    this.panel.className = "panel trip-notes-panel";
+    this.panel.id = "trip-notes";
+    this.panel.innerHTML = `<div class="section-head"><h3 id="trip-notes-title">Trip notes</h3><small class="notes-status" role="status"></small></div>${canEdit ? '<textarea class="notes-box" aria-labelledby="trip-notes-title" placeholder="Shared with everyone on this trip. Jot down ideas, links, things to remember…"></textarea>' : '<div class="notes-box notes-read" role="group" tabindex="-1" aria-labelledby="trip-notes-title"></div>'}<div class="notes-message" role="alert"></div>`;
+    this.box = this.panel.querySelector(".notes-box");
+    this.show();
+    if (!canEdit) return;
+    this.box.oninput = () => {
+      this.text = this.box.value;
+      this.stopped = "";
+      if (!this.failures) this.status = "";
+      this.changed();
+      this.fit();
+    };
+    this.box.onblur = () => {
+      // Being moved into a redrawn page isn't leaving the box.
+      if (this.box.isConnected) this.save();
+    };
+    this.box.addEventListener("compositionstart", () => {
+      this.composing = true;
+    });
+    this.box.addEventListener("compositionend", () => {
+      this.composing = false;
+      const later = this.later;
+      this.later = null;
+      this.text = this.box.value;
+      if (later) this.receive(later, this.epoch);
+      this.changed();
+    });
+  }
+  // Put the current text on screen, keeping the cursor and scroll position.
+  show() {
+    if (!this.canEdit) {
+      this.box.textContent =
+        (this.conflict ? this.conflict.text : this.base) || "No notes yet.";
+      this.renderState();
+      return;
+    }
+    const { box, text } = this;
+    if (box.value !== text) {
+      const before = box.value,
+        { selectionStart, selectionEnd, selectionDirection, scrollTop } = box;
+      box.value = text;
+      box.setSelectionRange(
+        movedCursor(before, box.value, selectionStart),
+        movedCursor(before, box.value, selectionEnd),
+        selectionDirection,
+      );
+      this.fit();
+      box.scrollTop = scrollTop;
+    }
+    this.renderState();
+  }
+  // Grow with the text; the stylesheet caps the height, then the box scrolls.
+  fit() {
+    const { box } = this;
+    if (!this.canEdit || !box.isConnected) return;
+    const inside = box.scrollTop,
+      page = window.scrollY;
+    box.style.height = "auto";
+    box.style.height =
+      box.scrollHeight + box.offsetHeight - box.clientHeight + "px";
+    box.scrollTop = inside;
+    if (window.scrollY !== page) window.scrollTo(window.scrollX, page);
+  }
+  renderState() {
+    this.panel.querySelector(".notes-status").textContent = this.conflict
+      ? "Not saved"
+      : this.status;
+    const message = this.panel.querySelector(".notes-message");
+    if (!this.canEdit) {
+      message.innerHTML = this.dirty
+        ? `<p>You can only view this trip now, so this text of yours wasn't saved. Copy it if you need it.</p><div class="notes-other">${esc(this.text)}</div>`
+        : "";
+      return;
+    }
+    if (this.conflict) {
+      // Leave it alone if it's already up, so an open comparison stays open.
+      if (message.dataset.revision === String(this.conflict.revision)) return;
+      message.dataset.revision = this.conflict.revision;
+      delete message.dataset.shown;
+      message.innerHTML = `<p><strong>Someone else changed these notes while you were typing.</strong> Your text is still here but isn't saved yet.</p><div class="view-actions"><button type="button" class="primary" data-notes="both">Keep both</button><button type="button" data-notes="other">Use the other version</button></div><details><summary>See the other version</summary><div class="notes-other">${esc(this.conflict.text) || "(empty)"}</div></details>`;
+      message.querySelector('[data-notes="both"]').onclick = () =>
+        this.settle(keepBothNotes(this.text, this.conflict.text));
+      message.querySelector('[data-notes="other"]').onclick = () =>
+        this.settle(this.conflict.text);
+      return;
+    }
+    delete message.dataset.revision;
+    const over = this.text.length - NOTES_LIMIT;
+    const problem =
+      over > 0
+        ? `Not saved: the notes are ${over.toLocaleString()} characters over the ${NOTES_LIMIT.toLocaleString()} limit. Shorten them to save.`
+        : this.stopped;
+    const html = problem ? `<p>${esc(problem)}</p>` : "";
+    // Set only when it changes, so screen readers announce it once.
+    if (message.dataset.shown !== html) message.innerHTML = html;
+    message.dataset.shown = html;
+  }
+  settle(text) {
+    const other = this.conflict;
+    Object.assign(this, {
+      conflict: null,
+      base: other.text,
+      revision: other.revision,
+      unsure: [],
+      text,
+      status: "Saved",
+    });
+    if (this.dirty) this.status = "";
+    this.show();
+    this.box.focus({ preventScroll: true });
+    this.writeDraft();
+    this.save();
+  }
+  changed() {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = setTimeout(() => this.writeDraft(), 200);
+    this.renderState();
+    this.schedule(1000);
+  }
+  schedule(delay) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.save(), delay);
+  }
+  get blocked() {
+    return (
+      !this.canEdit ||
+      !this.dirty ||
+      this.conflict ||
+      this.stopped ||
+      this.composing ||
+      this.text.length > NOTES_LIMIT
+    );
+  }
+  // Save now if there's anything to save. Resolves once this save is settled.
+  save() {
+    clearTimeout(this.timer);
+    if (this.saving) return this.saving;
+    if (this.blocked) return Promise.resolve();
+    this.saving = this.send().finally(() => {
+      this.saving = null;
+      this.epoch++;
+      this.writeDraft();
+      this.show();
+      if (!this.blocked)
+        this.schedule(
+          this.failures ? Math.min(30000, 1000 * 2 ** this.failures) : 1000,
+        );
+    });
+    return this.saving;
+  }
+  async send() {
+    const { text, revision } = this;
+    this.epoch++;
+    if (!this.unsure.includes(text))
+      this.unsure = [...this.unsure, text].slice(-4);
+    this.writeDraft();
+    if (!this.failures) this.status = "Saving…";
+    this.renderState();
+    try {
+      const saved = await api(
+        `/api/trips/${this.tid}/notes`,
+        { text, revision, person: this.person },
+        AbortSignal.timeout(20000),
+      );
+      Object.assign(this, {
+        base: text,
+        revision: saved.revision,
+        unsure: [],
+        failures: 0,
+        status: this.text === text ? "Saved" : "Saving…",
+      });
+    } catch (err) {
+      if (err.status === 409 && err.data?.notes) {
+        this.failures = 0;
+        this.status = "";
+        // Don't touch the box in the middle of composing a character.
+        if (this.composing) this.later = err.data.notes;
+        else this.reconcile(err.data.notes);
+      } else if ([401, 403, 404, 409].includes(err.status)) {
+        this.failures = 0;
+        this.status = "Not saved";
+        this.stopped = `Not saved: ${err.message.replace(/\.?$/, ".")} Your text is kept in this browser.`;
+      } else {
+        this.failures++;
+        this.status = "Not saved yet. Trying again…";
+      }
+    }
+  }
+  // Fit my text onto a newer version, or ask when that takes a decision.
+  reconcile(server) {
+    // If one of my own saves got through after all, start from that.
+    const mine =
+      this.unsure.find((s) => s === server.text) ??
+      this.unsure.findLast(
+        (s) =>
+          s !== this.base &&
+          appended(this.base, s) !== null &&
+          server.text.startsWith(s),
+      );
+    if (mine !== undefined) this.base = mine;
+    const text = combineNotes(this.base, this.text, server.text);
+    if (text === null || text.length > NOTES_LIMIT) {
+      this.conflict = server;
+      return;
+    }
+    Object.assign(this, {
+      base: server.text,
+      revision: server.revision,
+      unsure: [],
+      conflict: null,
+      text,
+    });
+  }
+  // Notes read from the server. `epoch` is this.epoch from when they were asked
+  // for: a reply that a save has overtaken is ignored (the next one will do).
+  receive(server, epoch) {
+    if (this.saving || epoch !== this.epoch) return;
+    if (server.revision <= (this.conflict || this).revision) return;
+    if (this.composing) {
+      this.later = server;
+      return;
+    }
+    this.reconcile(server);
+    this.writeDraft();
+    this.show();
+    if (!this.blocked) this.schedule(300);
+  }
+  // Add text at the end (from the trip assistant). Resolves to whether it's saved.
+  async append(block) {
+    const gap = !this.text || this.text.endsWith("\n\n") ? "" : "\n\n",
+      text = this.text + (this.text.endsWith("\n") && gap ? "\n" : gap) + block;
+    if (text.length > NOTES_LIMIT)
+      throw Error("The trip notes are full. Shorten them first.");
+    this.text = text;
+    this.stopped = "";
+    this.show();
+    this.writeDraft();
+    await this.save();
+    if (this.dirty && !this.failures) await this.save();
+    return !this.dirty;
+  }
+}
+function notesFor(t) {
+  const key = `${notesPerson()}|${t.id}`,
+    canEdit = t.can_edit !== false;
+  let notes = openNotes.get(key);
+  if (!notes) {
+    notes = new TripNotes(t.id, notesPerson(), t.notes, canEdit);
+    openNotes.set(key, notes);
+    notes.writeDraft();
+  } else {
+    if (notes.canEdit !== canEdit) {
+      notes.build(canEdit);
+      notes.stopped = "";
+    }
+    notes.receive(t.notes, t.notesEpoch);
+  }
+  return notes;
+}
+// Taken just before asking for a trip, so late replies can be recognized.
+const notesEpoch = (id) =>
+  openNotes.get(`${notesPerson()}|${id}`)?.epoch ?? null;
+// Remember the cursor before the trip page is redrawn, and put the same box
+// back afterwards.
+function holdNotes() {
+  const box = shownNotes?.box;
+  if (!box?.isConnected) return null;
+  return {
+    box,
+    focused: document.activeElement === box,
+    from: box.selectionStart,
+    to: box.selectionEnd,
+    direction: box.selectionDirection,
+    inside: box.scrollTop,
+    page: window.scrollY,
+  };
+}
+function placeNotes(t, held) {
+  const spot = $("#trip-notes");
+  if (!t.notes) {
+    shownNotes = null;
+    spot.innerHTML =
+      '<h3>Trip notes</h3><p class="muted">Restart Hoku to use trip notes.</p>';
+    return;
+  }
+  shownNotes = notesFor(t);
+  spot.replaceWith(shownNotes.panel);
+  shownNotes.fit();
+  const { box } = shownNotes;
+  if (held?.box !== box) return;
+  if (held.focused) {
+    box.focus({ preventScroll: true });
+    if (shownNotes.canEdit)
+      box.setSelectionRange(held.from, held.to, held.direction);
+  }
+  box.scrollTop = held.inside;
+  if (window.scrollY !== held.page) window.scrollTo(window.scrollX, held.page);
+}
+function goToNotes() {
+  if (dialog.open) dialog.close();
+  const box = shownNotes?.box;
+  if (!box?.isConnected) return;
+  shownNotes.panel.scrollIntoView({ block: "center" });
+  box.focus({ preventScroll: true });
+}
+async function pollNotes() {
+  const notes = shownNotes;
+  if (!notes?.box.isConnected || document.hidden || notes.saving) return;
+  const epoch = notes.epoch;
+  try {
+    const fresh = await api(
+      `/api/trips/${notes.tid}/notes`,
+      undefined,
+      AbortSignal.timeout(15000),
+    );
+    if (notes === shownNotes && notes.person === notesPerson())
+      notes.receive(fresh, epoch);
+  } catch {}
+}
+setInterval(pollNotes, 20000);
+window.addEventListener("resize", () => shownNotes?.fit());
+window.addEventListener("online", () =>
+  openNotes.forEach((notes) => notes.save()),
+);
+window.addEventListener("pagehide", () =>
+  openNotes.forEach((notes) => notes.writeDraft()),
+);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return pollNotes();
+  openNotes.forEach((notes) => {
+    notes.writeDraft();
+    notes.save();
+  });
+});
+// Give unsaved notes a last chance before switching accounts.
+async function finishNotes() {
+  const saves = [...openNotes.values()].map(async (notes) => {
+    notes.writeDraft();
+    await notes.save();
+    if (!notes.blocked) await notes.save();
+  });
+  await Promise.race([
+    Promise.all(saves),
+    new Promise((done) => setTimeout(done, 5000)),
+  ]);
+}
+// Leave the previous account: stop saving its notes and drop its assistant
+// conversation. Drafts stay unless the person signed out.
+function closeAccount() {
+  assistantHistory = { trip: null, turns: [] };
+  for (const notes of openNotes.values()) {
+    clearTimeout(notes.timer);
+    clearTimeout(notes.draftTimer);
+    notes.canEdit = false;
+  }
+  openNotes.clear();
+  shownNotes = null;
+}
+const notesDrafts = (email) => {
+  try {
+    return Object.keys(localStorage).filter((k) =>
+      k.startsWith(`${NOTES_DRAFT}${email}>`),
+    );
+  } catch {
+    return [];
+  }
+};
 // Files dragged from the desktop can be dropped anywhere on an open trip page
 // (while a dialog is open, only on its own drop area). dragenter/dragleave fire
 // for every child element, so a depth count keeps the highlight steady.
@@ -3534,11 +4141,12 @@ function renderTrip() {
   const visibleDays = days.filter(
     (d) => agendaDay === "all" || agendaDay === d,
   );
+  const heldNotes = holdNotes();
   screen.innerHTML = `<div class="hero"><div><div class="eyebrow">TRIP WORKSPACE${t.trip_reference ? ` · ${esc(t.trip_reference)}` : ""}</div><h1>${esc(t.title)}</h1><p>${esc(t.destination)} · ${dates(t.start_date, t.end_date)}</p><p>${esc(t.description)}</p></div><div class="trip-actions"><label>Trip status<select id="trip-status">${states.map((s) => `<option ${s === t.state ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label><div class="view-actions"><button id="undo" ${stackFor(id).length ? "" : "disabled"} title="Undo last saved agenda edit in this session">Undo last</button><button class="primary" id="add">+ Agenda item</button></div><button id="trip-assistant" class="trip-assistant-wide">Trip assistant</button></div></div>
     <div class="destination-bar"><div><span class="eyebrow">DESTINATIONS</span><div class="destination-chips">${cities.map((d) => `<span class="destination-chip">${esc(d.name)}</span>`).join("") || '<span class="muted">No destinations added</span>'}</div></div><button id="add-city">+ Add city</button></div>
     <div class="layout ${agendaView === "calendar" ? "calendar-layout" : ""}"><div class="panel"><div class="section-head agenda-header"><h2>Daily agenda</h2><div class="view-actions"><button id="list-view" class="${agendaView === "list" ? "selected" : ""}">List</button><button id="calendar-view" class="${agendaView === "calendar" ? "selected" : ""}">Calendar</button><button id="print">Trip book</button></div></div><div class="day-tabs" aria-label="Filter by date"><button data-day="all" class="${agendaDay === "all" ? "selected" : ""}">All days</button>${days.map((d) => `<button data-day="${esc(d)}" class="${agendaDay === d ? "selected" : ""}">${esc(dayLabel(d))}<small>${projected.filter((e) => e.day === d).length} items</small></button>`).join("")}</div><p class="muted">All times shown locally</p>
       ${agendaView === "calendar" ? calendar(t, days, filtered) : renderAgendaList(t, visibleDays, filtered)}</div>
-    <aside><div class="panel"><div class="section-head"><h3>Travel team</h3><button id="traveler" ${!t.can_manage_access ? "disabled" : ""}>+ Add</button></div>${
+    <aside><div class="panel trip-notes-panel" id="trip-notes"></div><div class="panel"><div class="section-head"><h3>Travel team</h3><button id="traveler" ${!t.can_manage_access ? "disabled" : ""}>+ Add</button></div>${
       travelTeamRows(t)
         .map(
           (x) =>
@@ -3641,6 +4249,7 @@ function renderTrip() {
   controls.className = "view-actions demo-access-controls";
   controls.innerHTML = `${t.can_edit === false ? '<span class="muted">Read only</span>' : ""}${t.unread_changes ? `<button id="ack-demo" class="new-change-banner">New changes (${t.unread_changes})</button>` : "&nbsp;"}`;
   if (t.unread_changes || t.can_edit === false) screen.prepend(controls);
+  placeNotes(t, heldNotes);
   $("#trip-assistant").onclick = () => tripAssistant(t);
   if ($("#ack-demo")) $("#ack-demo").onclick = () => reviewTripChanges(t);
   if (t.can_edit === false) {

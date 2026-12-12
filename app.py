@@ -21,6 +21,7 @@ import access_demo
 import sample_data
 import location_reference
 import book_export
+import trip_notes
 import importlib.util
 from hoku_env import env
 
@@ -159,6 +160,7 @@ def init():
         doc_reader.migrate(db)
         db.execute("UPDATE trips SET state='Planning' WHERE state='Approved'")
         access_demo.migrate(db)
+        trip_notes.migrate(db)
         # Migrate only the explicitly fictional benchmark placeholders, never infer real identifiers.
         fixture = db.execute(
             "SELECT value FROM settings WHERE key='fictional_book_benchmark_v1'"
@@ -400,6 +402,7 @@ def change_trip_lifecycle(db, trip, payload):
             "destinations",
             "travelers",
             "changes",
+            "trip_notes",
         ):
             db.execute(f"DELETE FROM {table} WHERE trip_id=?", (tid,))
         db.execute("DELETE FROM trips WHERE id=?", (tid,))
@@ -703,6 +706,18 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200, doc)
                     except ValueError:
                         return self.send(404, {"error": "Document not found"})
+        if re.fullmatch(r"/api/trips/\d+/notes", path):
+            with connect() as db:
+                tid = int(parts[2])
+                user = access_demo.current(db, self.headers)
+                if (
+                    not access_demo.rights(db, tid, user)
+                    or not db.execute(
+                        "SELECT 1 FROM trips WHERE id=? AND deleted_at IS NULL", (tid,)
+                    ).fetchone()
+                ):
+                    return self.send(404, {"error": "Trip not found"})
+                return self.send(200, trip_notes.get(db, tid))
         if len(parts) == 3 and parts[:2] == ["api", "trips"] and parts[2].isdigit():
             with connect() as db:
                 t = db.execute("SELECT * FROM trips WHERE id=?", (parts[2],)).fetchone()
@@ -715,6 +730,7 @@ class Handler(BaseHTTPRequestHandler):
                 result.update(access_demo.info(db, t["id"], user))
                 result["unread_changes"] = access_demo.unread(db, t["id"], user)
                 result["attendees"] = access_demo.attendees(db, t["id"])
+                result["notes"] = trip_notes.get(db, t["id"])
                 if result["can_manage_access"]:
                     result["grants"] = access_demo.grants(db, t["id"])
                 for name, query in [
@@ -737,9 +753,11 @@ class Handler(BaseHTTPRequestHandler):
                     ]
                 cursor = access_demo.reviewed_through(db, t["id"], user)
                 for change in result["changes"]:
-                    change["unreviewed"] = change[
-                        "id"
-                    ] > cursor and not access_demo.own_change(change, user)
+                    change["unreviewed"] = (
+                        change["id"] > cursor
+                        and change["kind"] != "notes"
+                        and not access_demo.own_change(change, user)
+                    )
                 result["deleted_events"] = [
                     dict(r)
                     for r in db.execute(
@@ -766,11 +784,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = urlsplit(self.path).path
             size = int(self.headers.get("Content-Length", "0"))
-            limit = (
-                7 * 1024 * 1024
-                if re.fullmatch(r"/api/trips/\d+/documents", path)
-                else 65536
-            )
+            limit = 65536
+            if re.fullmatch(r"/api/trips/\d+/documents", path):
+                limit = 7 * 1024 * 1024
+            elif re.fullmatch(r"/api/trips/\d+/notes", path):
+                limit = trip_notes.MAX_REQUEST
             if (
                 not 0 < size <= limit
                 or self.headers.get("Content-Type", "").split(";")[0]
@@ -1009,6 +1027,29 @@ class Handler(BaseHTTPRequestHandler):
                     if trip["deleted_at"]:
                         return self.send(
                             409, {"error": "Restore the trip before editing it"}
+                        )
+                    if parts[3] == "notes":
+                        # Notes save by themselves, so make sure the browser wasn't
+                        # switched to someone else (in another tab) since.
+                        if p.get("person") not in (None, access_demo.person(user)):
+                            return self.send(
+                                403,
+                                {
+                                    "error": "This browser is now signed in as someone else. Reload the page."
+                                },
+                            )
+                        saved, notes = trip_notes.save(
+                            db, tid, user, p.get("text"), p.get("revision")
+                        )
+                        db.commit()
+                        if saved:
+                            return self.send(200, {"revision": notes["revision"]})
+                        return self.send(
+                            409,
+                            {
+                                "error": "Someone else changed the trip notes",
+                                "notes": notes,
+                            },
                         )
                     if parts[3] == "edit":
                         edit_trip(db, trip, p)

@@ -3168,3 +3168,85 @@ body.file-drag::after {
     break-after: auto;
   }
 }
+
+/* Trip notes: the full width of the side column, above Travel team. */
+.layout > aside {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 600px) {
+  .layout > aside {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.layout > aside > .trip-notes-panel {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.trip-notes-panel .section-head {
+  align-items: baseline;
+}
+.notes-status {
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+.trip-notes-panel .notes-box {
+  display: block;
+  min-height: 96px;
+  max-height: 60vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  resize: none;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.notes-read,
+.notes-other {
+  white-space: pre-wrap;
+}
+.trip-notes-panel .notes-read {
+  min-height: 0;
+}
+.notes-message p {
+  margin: 10px 0;
+  font-size: 13px;
+}
+.notes-message details {
+  margin-top: 10px;
+  font-size: 13px;
+}
+.notes-other {
+  max-height: 40vh;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.assistant-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.assistant-foot .notes-add {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.assistant-foot .notes-add:disabled {
+  color: var(--muted);
+  text-decoration: none;
+}
+/* 16px keeps phones from zooming in when the box is tapped. */
+@media (max-width: 760px) {
+  .trip-notes-panel .notes-box {
+    font-size: 16px;
+  }
+}

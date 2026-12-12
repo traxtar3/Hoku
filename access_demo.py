@@ -495,6 +495,11 @@ def _delegate(user):
     return (user.get("acting_by") or {}).get("email")
 
 
+def person(user):
+    """Who is at the keyboard and whose account they're using, as one string."""
+    return f"{_delegate(user) or user['email']}>{user['email']}"
+
+
 def own_change(change, user):
     """Whether this person (as the same delegate, if any) made the change."""
     return change["actor_email"] == user["email"] and change[
@@ -515,7 +520,8 @@ def attribute_changes(db, user):
 
 def unread(db, tid, user):
     return db.execute(
-        # A delegate's changes count as new for the person they acted for.
-        "SELECT COUNT(*) FROM changes WHERE trip_id=? AND id>? AND NOT (actor_email IS ? AND actor_delegate IS ?)",
+        # A delegate's changes count as new for the person they acted for. Edits to
+        # the trip notes are listed in the history but need no review.
+        "SELECT COUNT(*) FROM changes WHERE trip_id=? AND id>? AND kind<>'notes' AND NOT (actor_email IS ? AND actor_delegate IS ?)",
         (tid, reviewed_through(db, tid, user), user["email"], _delegate(user)),
     ).fetchone()[0]
