@@ -247,6 +247,60 @@ def summary_destinations(db, tid):
     )
 
 
+def real_stops(db, trip):
+    """The cities a trip is really about, for its heading and dashboard card.
+
+    Leaves out home (where the first trip between cities starts and the last one
+    ends, unless there's a hotel there) and connections (cities left within a day
+    of arriving, with no hotel and nothing else on the agenda). Worked out when
+    read, so it follows the agenda. Falls back to the trip's stored cities.
+    """
+    tid = trip["id"]
+    cities = db.execute(
+        "SELECT id,name FROM destinations WHERE trip_id=? ORDER BY position,id", (tid,)
+    ).fetchall()
+    hotels = {
+        r[0]
+        for r in db.execute(
+            "SELECT destination_id FROM hotel_stays WHERE trip_id=? AND deleted_at IS NULL AND status!='Cancelled'",
+            (tid,),
+        )
+    }
+    busy, legs = set(hotels), []
+    for e in db.execute(
+        """SELECT kind,origin_id,destination_id,day||'T'||start AS leaves,
+        COALESCE(NULLIF(end_day,''),day)||'T'||end AS arrives FROM events
+        WHERE trip_id=? AND deleted_at IS NULL AND status!='Cancelled' ORDER BY leaves,id""",
+        (tid,),
+    ):
+        if e["kind"] not in ("Flight", "Transportation", "Transit"):
+            busy.add(e["destination_id"] or e["origin_id"])
+        elif (
+            e["origin_id"]
+            and e["destination_id"]
+            and e["origin_id"] != e["destination_id"]
+        ):
+            legs.append(e)
+    skip = set()
+    if legs:
+        home = legs[0]["origin_id"]
+        if home not in hotels and (
+            home == legs[-1]["destination_id"] or home not in busy
+        ):
+            skip.add(home)
+        passed, stayed = set(), {legs[-1]["destination_id"]}
+        for arrival, departure in zip(legs, legs[1:]):
+            # Both times are local to the same city.
+            wait = datetime.fromisoformat(departure["leaves"]) - datetime.fromisoformat(
+                arrival["arrives"]
+            )
+            city = arrival["destination_id"]
+            (passed if wait < timedelta(days=1) else stayed).add(city)
+        skip |= passed - stayed - busy
+    names = [c["name"] for c in cities if c["id"] not in skip]
+    return " · ".join(names) or trip["destination"]
+
+
 def normalize_event(db, trip, p, types):
     title, kind = text(p["title"]), p["kind"]
     day, end_day = local_date(p["day"]), local_date(p.get("end_day") or p["day"])

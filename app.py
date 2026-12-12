@@ -583,7 +583,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not user:
                     return self.send(401, {"error": "Sign in required"})
                 rows = [
-                    {**r, **access_demo.info(db, r["id"], user)}
+                    {
+                        **r,
+                        **access_demo.info(db, r["id"], user),
+                        "destination": itinerary.real_stops(db, r),
+                    }
                     for r in rows
                     if access_demo.rights(db, r["id"], user)
                 ]
@@ -728,6 +732,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not access_demo.rights(db, t["id"], user):
                     return self.send(404, {"error": "Trip not found"})
                 result.update(access_demo.info(db, t["id"], user))
+                result["destination"] = itinerary.real_stops(db, t)
                 result["unread_changes"] = access_demo.unread(db, t["id"], user)
                 result["attendees"] = access_demo.attendees(db, t["id"])
                 result["notes"] = trip_notes.get(db, t["id"])
