@@ -30,4 +30,4 @@ Hoku (formerly Waypoint) is a trip-planning app for a group of friends. It runs 
 - Once a task is approved and in scope, carry it through: implement, run the tests, check the UI, and report the results honestly.
 - Keep code formatted: Python with `black`, and `static/` with `prettier` (see `README.md`). Formatting-only changes go in their own commit.
 - Update `docs/HANDOFF.md` when behavior or decisions change. Record requirements separately from implementation status, and only mark something done once it has been verified.
-- GitHub: `traxtar3/Hoku` (private; renamed from `traxtar3/Waypoint` on 2026-12-11, and GitHub redirects the old name), branch `main`. Commit or push only when the user asks. Include these `.md` files when publishing.
+- GitHub: `traxtar3/Hoku` (**public**, by the owner's choice; strip any financial or personal trip data before publishing, though the author's name on commits is fine; renamed from `traxtar3/Waypoint` on 2026-12-11, and GitHub redirects the old name), branch `main`. Commit or push only when the user asks. Include these `.md` files when publishing.
