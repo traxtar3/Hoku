@@ -167,7 +167,9 @@ class FlightDataTest(unittest.TestCase):
 
     def test_missing_and_rejected_keys(self):
         with self.assertRaisesRegex(ValueError, "isn't set up"):
-            flight_data.lookup({**self.cfg, "api_key": ""}, "UA", "325", TODAY)
+            flight_data.lookup(
+                {**self.cfg, "api_key": ""}, "UA", "325", "2026-12-05", TODAY
+            )
         with self.assertRaisesRegex(ValueError, "didn't accept"):
             flight_data.lookup(
                 {**self.cfg, "api_key": "bad"}, "UA", "325", "2026-12-05", TODAY
