@@ -88,6 +88,22 @@ class RealStopsTest(unittest.TestCase):
         self.add("Event", "2027-03-03 10:00", "2027-03-03 12:00", side, side)
         self.assertEqual(self.stops(), "Base · Side")
 
+    def test_a_connection_after_crossing_the_date_line(self):
+        # The second flight leaves at an earlier local time than the first.
+        home, hub, away = self.cities("Home", "Hub", "Away")
+        self.add("Flight", "2027-03-01 09:00", "2027-03-02 14:00", home, away)
+        self.add("Flight", "2027-03-08 17:00", "2027-03-08 10:00", away, hub)
+        self.add("Flight", "2027-03-08 12:00", "2027-03-08 16:00", hub, home)
+        for day_time, utc in (
+            ("2027-03-01 09:00", "2027-03-01T19:00:00+00:00"),
+            ("2027-03-08 17:00", "2027-03-08T08:00:00+00:00"),
+            ("2027-03-08 12:00", "2027-03-08T20:00:00+00:00"),
+        ):
+            self.db.execute(
+                "UPDATE events SET start_utc=? WHERE day||' '||start=?", (utc, day_time)
+            )
+        self.assertEqual(self.stops(), "Away")
+
     def test_without_cities_the_typed_destination_stays(self):
         self.assertEqual(self.stops(), "Typed by hand")
 

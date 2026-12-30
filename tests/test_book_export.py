@@ -140,6 +140,39 @@ class BookTest(unittest.TestCase):
             got[1][1:], ("2100", "Arrive Denver (DEN) on Wednesday, 03 March 2027")
         )
 
+    def test_connection_after_crossing_the_date_line(self):
+        # Leaves Tokyo at 17:00, lands in Los Angeles at 10:00 the same day.
+        first = event(
+            **{**FLIGHT, "departure_airport": "HND", "arrival_airport": "LAX"},
+            start="17:00",
+            end="10:00",
+            start_utc="2027-03-04T08:00:00+00:00",
+            end_utc="2027-03-04T18:00:00+00:00",
+        )
+        second = event(
+            2,
+            **{**FLIGHT, "departure_airport": "LAX", "arrival_airport": "HNL"},
+            start="12:00",
+            end="16:00",
+            start_utc="2027-03-04T20:00:00+00:00",
+            end_utc="2027-03-05T02:00:00+00:00",
+        )
+        breakfast = event(
+            3, start="08:00", end="09:00", start_utc="2027-03-03T23:00:00+00:00"
+        )
+        got = lines(breakfast, second, first)
+        self.assertEqual(
+            [time or text for _, time, text in got],
+            ["0800-0900", "1700", "1000", "2 hour connection.", "1200", "1600"],
+        )
+        # An item with no time zone can't be placed exactly: that day keeps clock order.
+        note = event(4, kind="Note", start="13:00", end="13:00")
+        got = lines(breakfast, second, note, first)
+        self.assertEqual(
+            [time for _, time, _ in got if time],
+            ["0800-0900", "1200", "1300", "1600", "1700", "1000"],
+        )
+
     def test_word_file(self):
         days = book_export.agenda_days([event(title="A & B <c>", notes="One")])
         for book in ({"title": "T & U", "days": days}, {"title": "Empty", "days": []}):

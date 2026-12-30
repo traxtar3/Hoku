@@ -196,7 +196,9 @@ def agenda_days(events):
     """The trip book: [{"label": day, "lines": [item or aside, ...]}, ...].
 
     Cancelled items are left out, and a flight's arrival is listed on the day it
-    lands.
+    lands. Each day is in the order things happen, which isn't the order of the
+    local clocks after crossing the date line. A day with an item that has no
+    time zone goes by the local clocks.
     """
     events = [
         {**e, "end_day": e["end_day"] or e["day"]}
@@ -212,13 +214,16 @@ def agenda_days(events):
     for e in events:
         if e["kind"] == "Flight":
             leave, arrive = _flight(e, following.get(e["id"]))
-            groups.append((e["day"], e["start"], leave))
+            groups.append((e["day"], e["start"], e["start_utc"], leave))
             if arrive:
-                groups.append((e["end_day"], e["end"], arrive))
+                groups.append((e["end_day"], e["end"], e["end_utc"], arrive))
         else:
-            groups.append((e["day"], e["start"], [_line(e)]))
+            groups.append((e["day"], e["start"], e["start_utc"], [_line(e)]))
+    unplaced = {day for day, _, utc, _ in groups if not utc}
     days = {}
-    for day, _, lines in sorted(groups, key=lambda g: g[:2]):
+    for day, _, _, lines in sorted(
+        groups, key=lambda g: (g[0], g[1] if g[0] in unplaced else g[2])
+    ):
         days.setdefault(day, []).extend(lines)
     return [{"label": day_label(day), "lines": days[day]} for day in days]
 

@@ -270,7 +270,8 @@ def real_stops(db, trip):
     for e in db.execute(
         """SELECT kind,origin_id,destination_id,day||'T'||start AS leaves,
         COALESCE(NULLIF(end_day,''),day)||'T'||end AS arrives FROM events
-        WHERE trip_id=? AND deleted_at IS NULL AND status!='Cancelled' ORDER BY leaves,id""",
+        WHERE trip_id=? AND deleted_at IS NULL AND status!='Cancelled'
+        ORDER BY COALESCE(start_utc,day||'T'||start),id""",
         (tid,),
     ):
         if e["kind"] not in ("Flight", "Transportation", "Transit"):
