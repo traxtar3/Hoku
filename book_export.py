@@ -98,7 +98,9 @@ def _flight(e, following):
     """The departure lines and the arrival lines of a flight."""
     airline = re.sub(r",? (Inc|LLC|Ltd)\.?$", "", (e["carrier"] or "").strip())
     airline = SHORT_AIRLINE.sub(r"\1", airline)
-    number = re.sub(r"^[A-Z0-9]{2} ?(?=\d+$)", "", (e["flight_number"] or "").strip())
+    # An airline code has a letter in it, so a bare 7985 keeps all its digits.
+    number = (e["flight_number"] or "").strip()
+    number = re.sub(r"^(?=\d?[A-Z])[A-Z0-9]{2} ?(?=\d+$)", "", number)
     flight = _join([airline, "Flight", number], " ")
     origin = _place(e["origin_city"], e["departure_airport"])
     target = _place(e["destination_city"], e["arrival_airport"])

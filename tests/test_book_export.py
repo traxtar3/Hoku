@@ -84,6 +84,18 @@ class BookTest(unittest.TestCase):
         self.assertEqual(got[0]["confirmation"], "ABC123")
         self.assertEqual(got[1]["text"], "Check out of Inn")
 
+    def test_flight_number_keeps_all_its_digits(self):
+        for typed, printed in (
+            ("7985", "7985"),
+            ("UA 7985", "7985"),
+            ("UA7985", "7985"),
+            ("B6 123", "123"),
+            ("5J 27", "27"),
+        ):
+            with self.subTest(typed=typed):
+                text = lines(event(**{**FLIGHT, "flight_number": typed}))[0][2]
+                self.assertRegex(text, rf"Flight {printed}\b")
+
     def test_overnight_flight_and_connection(self):
         first = event(
             **FLIGHT,
